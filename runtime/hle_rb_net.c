@@ -311,6 +311,14 @@ int rbn_auto_v5_delay(long eff_us, int bump, int old) {
     if (d > RBAD_V4_MAX) d = RBAD_V4_MAX;
     return old > d ? old : d;
 }
+/* (SSBU_RB_DELAY_LESS) `less` frames under Auto's pick, but never under the one-way trip of the covered round trip (eff_us, whole frames,
+ * rounded up: a frame under it nearly every changed pad comes too late), nor under the 0.5.x rule's (old), and not where a PC's
+ * rollbacks are slow (bump) */
+int rbn_delay_less(int d, int less, int bump, int old, long eff_us) {
+    int trip = eff_us > 0 ? (int)(((long long)eff_us * 30 + 999999) / 1000000) : 0, lo = trip > old ? trip : old;
+    if (less <= 0 || bump > 0 || lo >= d) return d;
+    return d - less < lo ? lo : d - less;
+}
 int rbn_hello_parse(const uint8_t *b, size_t len, RbnHello *h) {
     /* (a version 1 hello, 16 bytes, is read far enough to say which version the other game speaks) */
     if ((len != RBN_HELLO_BYTES && len != 16) || b[0] != RBN_MSG_HELLO || (b[1] >= RBN_PLAYERS && b[1] != 0xFF)) return 0;

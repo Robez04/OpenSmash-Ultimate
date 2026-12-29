@@ -128,6 +128,7 @@ int rbn_online_delay_for_rtt(double rtt_ms);
  * newest round trips' p50 and p90, microseconds) + bump frames for the rollback cost (0..2), at least 2, at most 7; never under
  * old, the 0.5.x rule's delay (rbn_online_delay_for_rtt: above 7 only from ~259 ms) */
 int rbn_auto_v5_delay(long eff_us, int bump, int old);
+int rbn_delay_less(int d, int less, int bump, int old, long eff_us);   /* (SSBU_RB_DELAY_LESS) */
 int rbn_hello_parse(const uint8_t *buf, size_t len, RbnHello *h);
 
 /* CHOICE, the match's set-up: a player's own fighter and colour, from the game that plays it; player 1's

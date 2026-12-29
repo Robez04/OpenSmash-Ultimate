@@ -230,6 +230,12 @@ int main(int argc, char **argv) {
         for (double rtt = 0; rtt <= 600; rtt += 0.5) {   /* (v5 never under the 0.5.x rule, for a steady ping: eff = the round trip) */
             int old = rbn_online_delay_for_rtt(rtt), d = rbn_auto_v5_delay((long)(rtt * 1000), 0, old);
             if (d < old || d < 2 || (d > 7 && d != old)) { fprintf(stderr, "FAIL: Auto v5 at %.1f ms: %d against the 0.5.x rule's %d\n", rtt, d, old); return 1; }
+            for (int less = 0; less <= 3; less++) {   /* (SSBU_RB_DELAY_LESS: never under the one-way trip or the 0.5.x rule, kept where rollbacks are slow) */
+                long e = (long)(rtt * 1000);
+                int l = rbn_delay_less(d, less, 0, old, e);
+                if (l > d || l < old || (l < d && l * 1000000LL < e * 30LL) || (d - less >= old && (d - less) * 1000000LL >= e * 30LL && l != d - less) || rbn_delay_less(d, less, 1, old, e) != d) {
+                    fprintf(stderr, "FAIL: %d frames less at %.1f ms: %d of %d, 0.5.x %d\n", less, rtt, l, d, old); return 1; }
+            }
         }
     }
     {   /* CHOICE: built and parsed back the same */
