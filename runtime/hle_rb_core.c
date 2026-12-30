@@ -6176,8 +6176,8 @@ static u8 online_rec[RBM_PLACES][ONLINE_REC];
 static int online_rec_have[RBM_PLACES];
 /* (a Battle Arena) The match's places are the arena's members, not its fighters: with the first member looking on, the fighters are at
  * places 2 and 3, and any two can be. Rollback's player p is panel, record, controller slot and fighter p all through, so while it plays,
- * record k is built from place ring_at[k]: the fighters first, in the places' order, then the empty places. The game's own record of
- * every place goes back as the fight ends (online_restore). ring_on 0: the fighters are the first places already, nothing is moved. */
+ * record k is built from place ring_at[k]: the fighters first, by their sides of the ring, then the empty places. The game's own record of
+ * every place goes back once the results are over (ring_places_back). ring_on 0: the fighters are the first places already, nothing is moved. */
 static int ring_on, ring_at[RBM_PLACES];
 static u64 fm_impl(void) {
     static u64 inst = 1;
@@ -6497,6 +6497,31 @@ static int arena_decided_now(void) {
     if (net_self_cut || (net_gone_after[p] && net_gone_shown[p])) return 0;   /* (as quit_watch_arm) */
     return MS.ready && MS.end != MASTERY_END_LEFT;
 }
+/* (ring_on) The results read their rows, filled in the fight by record, through each record's own number at + 0x14: with the arena's
+ * records back at places 2 and 3 the winner was shown as the loser and the loser's card stayed empty. So the fighters are records 0
+ * and 1 until the results are over, as in the fight; then every record goes to its arena place (ring_places_back). */
+#define RBM_REC_ROW 0x14
+#define RBM_REC_PLACE 0xa7
+static int ring_back;
+static void ring_results(u64 rec, int row, int fighter) {
+    st32(rec + RBM_REC_FIGHTER, (u32)fighter);
+    st32(rec + 0x10, (u32)row + 1);
+    st32(rec + RBM_REC_ROW, (u32)row);
+    st8(rec + RBM_REC_PLACE, (u8)row);
+}
+static void ring_places_back(void) {
+    if (!ring_back) return;
+    ring_back = 0;
+    for (int k = 0; k < RBM_PLACES; k++) {
+        int p = ring_at[k];
+        if (!online_rec_have[p]) continue;
+        u64 rec = MELEE_INFO + ONLINE_HDR + (u64)p * ONLINE_REC;
+        memcpy(G2W(rec, ONLINE_REC), online_rec[p], ONLINE_REC);
+        st32(rec + RBM_REC_FIGHTER, k < 2 ? (u32)k : ~0u);
+        if (k < 2) st32(rec + 0x10, (u32)k + 1);
+    }
+    fprintf(stderr, "[rb] online: the fighters go back to the arena's places %d and %d\n", ring_at[0] + 1, ring_at[1] + 1);
+}
 static void online_restore(void) {
     if (!online_match) return;
     quit_watch_arm();
@@ -6550,19 +6575,15 @@ static void online_restore(void) {
     }
     int n = 0, keep;   /* (rbm_record_back: the fighters' numbers stay. SSBU_RB_KEEP_FIGHTER=0: the whole record back, as up to 0.6.4-rc.5) */
     { const char *e = getenv("SSBU_RB_KEEP_FIGHTER"); keep = !(e && *e == '0'); }
-    u32 fought[RBM_PLACES];   /* (the fighters' numbers, by rollback's players) */
-    for (int k = 0; k < RBM_PLACES; k++) fought[k] = ld32(MELEE_INFO + ONLINE_HDR + (u64)k * ONLINE_REC + RBM_REC_FIGHTER);
-    if (ring_on) {
-        for (int k = 0; k < RBM_PLACES; k++) if (keep) st32(MELEE_INFO + ONLINE_HDR + (u64)ring_at[k] * ONLINE_REC + RBM_REC_FIGHTER, fought[k]);
-        fprintf(stderr, "[rb] online: the fighters go back to the arena's places %d and %d\n", ring_at[0] + 1, ring_at[1] + 1);
+    for (int p = 0; p < RBM_PLACES; p++) {
+        int from = ring_on ? ring_at[p] : p;   /* (ring_on: the fighters stay the first records for the results: ring_results) */
+        if (!online_rec_have[from]) continue;
+        u64 rec = MELEE_INFO + ONLINE_HDR + (u64)p * ONLINE_REC;
+        rbm_record_back(G2W(rec, ONLINE_REC), online_rec[from], ONLINE_REC, keep); n++;
+        if (ring_on) ring_results(rec, p, p < 2 ? p : -1);
+        fprintf(stderr, "[rb] online: player %d's record back, its fighter's number %d%s\n", from + 1, (int)ld32(rec + RBM_REC_FIGHTER), keep ? " (the fight's)" : "");
     }
-    for (int p = 0; p < RBM_PLACES; p++)
-        if (online_rec_have[p]) {
-            u64 rec = MELEE_INFO + ONLINE_HDR + (u64)p * ONLINE_REC;
-            rbm_record_back(G2W(rec, ONLINE_REC), online_rec[p], ONLINE_REC, keep); n++;
-            if (ring_on && (int)ld32(rec + RBM_REC_FIGHTER) >= 0) st32(rec + 0x10, ld32(rec + RBM_REC_FIGHTER) + 1);
-            fprintf(stderr, "[rb] online: player %d's record back, its fighter's number %d%s\n", p + 1, (int)ld32(rec + RBM_REC_FIGHTER), keep ? " (the fight's)" : "");
-        }
+    ring_back = ring_on;
     fprintf(stderr, "[rb] online: the fight is over: the game's own match set-up back (melee mode %u, %d players' records) for its results\n",
             ld8(MELEE_INFO), n);
     { void net_rb_counts_report(void); net_rb_counts_report(); }
@@ -6570,6 +6591,7 @@ static void online_restore(void) {
 }
 static void online_forget(const char *why) {
     if (!net_online) return;
+    ring_places_back();
     if (net_local >= 0 || online_match) fprintf(stderr, "[rb] online: %s: this game's number and players forgotten\n", why);
     rbl_relay_online_end();
     if (net_watching) rbw_watch_end();
@@ -7136,13 +7158,32 @@ static int online_places(u64 st, u32 *key, int *people) {
     fprintf(stderr, "[rb] online: the match's places by the game's table:%s: %d players, %d people%s\n", t, n, *people, n ? "" : " (NOT this match's table: the addresses are counted)");
     return n;
 }
-/* (a Battle Arena of two fighters) rbm_ring by the game's table, into ring_at */
+/* The side of the ring the member at a place of the arena stands on, 0 left and 1 right, as the game keeps it: it numbers the match's
+ * fighters by it (main+0x17897b0), and gives the result's cards and the win by that number. -1: not there. */
+#define ARENA_SESSION 0x71052c4c58ull
+#define ARENA_SIDES 0x23740
+#define ARENA_MEMBER 0x1e0
+static int ring_side(int place) {
+    u64 p = readable(ARENA_SESSION, 8) ? ld64(ARENA_SESSION) : 0;
+    p = p && readable(p + 8, 8) ? ld64(p + 8) : 0;
+    p = p && readable(p + 0x88, 8) ? ld64(p + 0x88) : 0;
+    p += ARENA_SIDES + (u64)place * ARENA_MEMBER;
+    return p > 0x100000 && readable(p, 1) ? (signed char)ld8(p) : -1;
+}
+/* (a Battle Arena of two fighters) rbm_ring by the game's table, into ring_at; the fighters by the ring's sides, as the game numbers
+ * them: by their places, the one who lost was shown as the winner whenever the two stood the other way round. At the first two places
+ * nothing is moved and the game's own numbers stay. */
 static int ring_places(int *mine) {
     unsigned type[RBM_PLACES]; unsigned char mark[RBM_PLACES];
     *mine = -1;
     if (!readable(PLACES_TYPE, RBM_PLACES * PLACES_STEP)) return 0;
     for (int i = 0; i < RBM_PLACES; i++) { type[i] = ld32(PLACES_TYPE + (u64)i * PLACES_STEP); mark[i] = ld8(PLACES_MINE + (u64)i * PLACES_STEP); }
     *mine = rbm_ring(type, mark, ring_at);
+    if (*mine >= 0 && (ring_at[0] != 0 || ring_at[1] != 1)) {
+        int a = ring_side(ring_at[0]), b = ring_side(ring_at[1]);
+        fprintf(stderr, "[rbw] the fighters' sides of the ring, by their places: %d %d\n", a, b);
+        if (a == 1 && b == 0) { int t = ring_at[0]; ring_at[0] = ring_at[1]; ring_at[1] = t; if (*mine < 2) *mine = 1 - *mine; }
+    }
     return *mine >= 0;
 }
 /* A panel, filled again from another place: main+0x1787690 (the place, the panel), as the match set-up's loop calls it before each record */
@@ -7403,6 +7444,7 @@ agreed:
     memcpy(online_hdr, P(u8, MELEE_INFO), ONLINE_HDR);
     online_hdr_rb_have = 0;   /* (taken once rollback's set-up is done: record_before) */
     memset(online_rec_have, 0, sizeof online_rec_have);
+    ring_back = 0;
     /* (Quickplay and Battle Arenas: the melee mode stays the game's, 14 or 20: the scene loads as an Online match - its
      * results, the GSP and the next search run as without rollback, and so do its rules for the players, as the kick for
      * too many self-destructs. Only the players are local ones here. SSBU_RB_ONLINE_MODE=<n>, research: the fight set up
@@ -7454,6 +7496,23 @@ HLE_WRAP(7101789230) {
     }
     fprintf(stderr, "[rb] online: the fighters numbered 1 and 2; the game's own numbers by place: %d %d %d %d (in the match: %#x)\n",
             ring_number[0], ring_number[1], ring_number[2], ring_number[3], ld32(ARENA_FIGHTERS));
+}
+/* (ring_on) The VS screen makes an entry (0xd8 bytes, + 0xf0 to + 0xf8 of its x0) for every place of the game's table that fights, with
+ * the name and the fighter from there, then takes the player's number and side from the record of the same index: with the fighters at
+ * places 2 and 3 that was the wrong player's record and an empty one, and a side stayed empty. The entries' places are the records'
+ * numbers while it builds, and the arena's again after. */
+/* signature: 16 words, sha256 0a5c29ab03201f21 */
+HLE_WRAP(7101ee9990) {
+    u64 vs = c->x[0], at[RBM_PLACES]; u32 was[RBM_PLACES]; int n = 0;
+    if (ring_on && online_match && readable(vs, 0x100)) {
+        u64 e = ld64(vs + 0xf0), end = ld64(vs + 0xf8);
+        for (; e < end && n < RBM_PLACES && readable(e, 0xd8); e += 0xd8, n++) {
+            at[n] = e; was[n] = ld32(e);
+            for (int k = 0; k < RBM_PLACES; k++) if ((u32)ring_at[k] == was[n]) { st32(e, (u32)k); break; }
+        }
+    }
+    f_7101ee9990_orig(c);
+    for (int i = 0; i < n; i++) st32(at[i], was[i]);
 }
 static u64 record_caller;
 void f_71017880c0_orig(Cpu *c);   /* (the record builder itself: hle_each_frame.c's wrap) */

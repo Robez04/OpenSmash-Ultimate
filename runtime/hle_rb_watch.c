@@ -7,9 +7,9 @@
 #include "net.h"
 #include "hle_rb_watch.h"
 
-#define RBW_MSG 14                 /* type | "SPEC" | rollback's message version | kind | 0 | match key u32 */
+#define RBW_MSG 14                 /* type | "SPE2" | rollback's message version | kind | 0 | match key u32 */
 #define RBW_BYTES 12
-enum { RBW_CAN = 5, RBW_ASK = 2, RBW_NAME = 3, RBW_OFF = 4 };   /* (NAME: + the player's name, 32 bytes; 1: test builds that only knew the arena's first two) */
+enum { RBW_CAN = 5, RBW_ASK = 2, RBW_NAME = 3, RBW_OFF = 4 };   /* (NAME: + the player's name, 32 bytes; "SPE2": the fighters are numbered by their sides of the ring; the test builds' "SPEC" numbered them by their places, and neither hears the other: the game's own netcode plays) */
 #define RBW_NAME_BYTES (RBW_BYTES + 32)
 #define WATCHERS 6
 #define BLOBS 9
@@ -47,7 +47,7 @@ static int lost(void) {
     return (int)(s % 100) < pc;
 }
 static void control(unsigned ip, int kind, unsigned key) {
-    unsigned char b[RBW_BYTES] = {RBW_MSG, 'S', 'P', 'E', 'C', RBN_VERSION, (unsigned char)kind, 0, (unsigned char)key, (unsigned char)(key >> 8), (unsigned char)(key >> 16), (unsigned char)(key >> 24)};
+    unsigned char b[RBW_BYTES] = {RBW_MSG, 'S', 'P', 'E', '2', RBN_VERSION, (unsigned char)kind, 0, (unsigned char)key, (unsigned char)(key >> 8), (unsigned char)(key >> 16), (unsigned char)(key >> 24)};
     if (ip) net_rb_send(ip, b, RBW_BYTES);
 }
 
@@ -104,7 +104,7 @@ int rbw_sink(unsigned src, const void *data, unsigned len) {
     if (!len || (b[0] != RBW_MSG && b[0] != RBS_MSG_PADS && b[0] != RBS_MSG_ACK)) return 0;
     double now = clock_ms();
     if (b[0] == RBW_MSG) {
-        if (len == RBW_NAME_BYTES && !memcmp(b + 1, "SPEC", 4) && (b[6] == RBW_NAME || b[6] == RBW_OFF)) {
+        if (len == RBW_NAME_BYTES && !memcmp(b + 1, "SPE2", 4) && (b[6] == RBW_NAME || b[6] == RBW_OFF)) {
             AcquireSRWLockExclusive(&lock);
             int k = -1, old = 0;
             for (int i = 0; i < 16; i++) { if (can[i].ip == src) { k = i; break; } if (can[i].at < can[old].at) old = i; }
@@ -115,7 +115,7 @@ int rbw_sink(unsigned src, const void *data, unsigned len) {
             ReleaseSRWLockExclusive(&lock);
             return 1;
         }
-        if (len != RBW_BYTES || memcmp(b + 1, "SPEC", 4) || b[5] != RBN_VERSION || !rbw_on()) return 1;
+        if (len != RBW_BYTES || memcmp(b + 1, "SPE2", 4) || b[5] != RBN_VERSION || !rbw_on()) return 1;
         unsigned key = b[8] | (unsigned)b[9] << 8 | (unsigned)b[10] << 16 | (unsigned)b[11] << 24;
         int answer = 0;
         AcquireSRWLockExclusive(&lock);
@@ -154,7 +154,7 @@ int rbw_sink(unsigned src, const void *data, unsigned len) {
 }
 void rbw_can_send(unsigned ip) { if (rbw_on()) control(ip, RBW_CAN, 0); }
 static void name_send(unsigned ip, int kind) {
-    unsigned char b[RBW_NAME_BYTES] = {RBW_MSG, 'S', 'P', 'E', 'C', RBN_VERSION, (unsigned char)kind};
+    unsigned char b[RBW_NAME_BYTES] = {RBW_MSG, 'S', 'P', 'E', '2', RBN_VERSION, (unsigned char)kind};
     const char *name = net_player_name();
     if (!ip) return;
     for (int i = 0; name && i < 32 && name[i]; i++) b[RBW_BYTES + i] = (unsigned char)name[i];
